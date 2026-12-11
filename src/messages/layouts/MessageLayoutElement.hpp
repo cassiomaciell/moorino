@@ -25,6 +25,8 @@ class Image;
 using ImagePtr = std::shared_ptr<Image>;
 enum class FontStyle : uint8_t;
 enum class MessageElementFlag : int64_t;
+enum class EmoteEffectFlag : uint32_t;
+using EmoteEffectFlags = FlagsEnum<EmoteEffectFlag>;
 struct MessageColors;
 
 class MessageLayoutElement
@@ -45,6 +47,7 @@ public:
     MessageElement &getCreator() const;
     void setPosition(QPointF point);
     bool hasTrailingSpace() const;
+    virtual bool hasZeroLeadingSpace() const;
     size_t getLine() const;
     void setLine(size_t line);
 
@@ -123,7 +126,11 @@ class LayeredImageLayoutElement : public MessageLayoutElement
 public:
     LayeredImageLayoutElement(MessageElement &creator,
                               std::vector<ImagePtr> images,
-                              std::vector<QSizeF> sizes, QSizeF largestSize);
+                              std::vector<QSizeF> sizes, QSizeF largestSize,
+                              EmoteEffectFlags effects = {},
+                              float scale = 1.0F);
+
+    bool hasZeroLeadingSpace() const override;
 
 protected:
     void addCopyTextToString(QString &str, uint32_t from = 0,
@@ -136,6 +143,8 @@ protected:
 
     std::vector<ImagePtr> images_;
     std::vector<QSizeF> sizes_;
+    EmoteEffectFlags effects_;
+    float scale_ = 1.0F;
 };
 
 class ImageWithBackgroundLayoutElement : public ImageLayoutElement

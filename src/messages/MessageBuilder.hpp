@@ -164,6 +164,8 @@ public:
                                 FontStyle style = FontStyle::ChatMedium);
 
     void appendEmote(const EmotePtr &emote);
+    void appendTargetEmote(const EmotePtr &emote, MessageElementFlags flags,
+                           bool trailingSpace = true, bool gigantified = false);
 
     MessageColor textColor() const;
 
@@ -352,10 +354,13 @@ private:
                                         const QString &userID,
                                         const Channel *channel);
 
+    void flushPendingPrefixEffects();
+
     std::shared_ptr<Message> message_;
     MessageColor textColor_ = MessageColor::Text;
 
     QColor usernameColor_ = {153, 153, 153};
+    std::vector<EmotePtr> pendingPrefixEffects_;
 };
 
 }  // namespace chatterino

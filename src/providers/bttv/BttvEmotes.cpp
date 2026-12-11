@@ -23,6 +23,9 @@
 #include <QStringLiteral>
 #include <QThread>
 
+#include <array>
+#include <utility>
+
 namespace {
 
 using namespace chatterino;
@@ -62,44 +65,39 @@ Url getEmoteLinkV3(const EmoteId &id, const QString &emoteScale)
     return {EMOTE_CDN_FORMAT.arg(id.string, emoteScale)};
 }
 
+constexpr std::array<std::pair<QStringView, EmoteEffectFlag>, 9>
+    BTTV_MODIFIER_EFFECTS = {{
+        {u"w!", EmoteEffectFlag::GrowX},
+        {u"h!", EmoteEffectFlag::FlipX},
+        {u"v!", EmoteEffectFlag::FlipY},
+        {u"z!", EmoteEffectFlag::ZeroSpace},
+        {u"c!", EmoteEffectFlag::Cursed},
+        {u"l!", EmoteEffectFlag::RotateLeft},
+        {u"r!", EmoteEffectFlag::RotateRight},
+        {u"p!", EmoteEffectFlag::Party},
+        {u"s!", EmoteEffectFlag::Shake},
+    }};
+
+EmoteEffectFlags parseBttvModifierEffects(QStringView code)
+{
+    for (const auto &[modifierCode, flag] : BTTV_MODIFIER_EFFECTS)
+    {
+        if (code == modifierCode)
+        {
+            return EmoteEffectFlags{EmoteEffectFlag::Hidden,
+                                    EmoteEffectFlag::Prefix, flag};
+        }
+    }
+
+    return {};
+}
+
 EmotePtr cachedOrMake(Emote &&emote, const EmoteId &id)
 {
     static std::unordered_map<EmoteId, std::weak_ptr<const Emote>> cache;
     static std::mutex mutex;
 
     return cachedOrMakeEmotePtr(std::move(emote), cache, mutex, id);
-}
-
-std::pair<Outcome, EmoteMap> parseGlobalEmotes(const QJsonArray &jsonEmotes,
-                                               const EmoteMap &currentEmotes)
-{
-    auto emotes = EmoteMap();
-
-    for (auto jsonEmote : jsonEmotes)
-    {
-        auto id = EmoteId{jsonEmote.toObject().value("id").toString()};
-        auto name = EmoteName{jsonEmote.toObject().value("code").toString()};
-
-        auto emote = Emote({
-            .name = name,
-            .images =
-                ImageSet{
-                    Image::fromUrl(getEmoteLinkV3(id, "1x"), 1,
-                                   EMOTE_BASE_SIZE),
-                    Image::fromUrl(getEmoteLinkV3(id, "2x"), 0.5,
-                                   EMOTE_BASE_SIZE * 2),
-                    Image::fromUrl(getEmoteLinkV3(id, "3x"), 0.25,
-                                   EMOTE_BASE_SIZE * 4),
-                },
-            .tooltip = Tooltip{name.string + "<br>Global BetterTTV Emote"},
-            .homePage = Url{EMOTE_LINK_FORMAT.arg(id.string)},
-            .zeroWidth = ZERO_WIDTH_EMOTES.contains(name.string),
-        });
-
-        emotes[name] = cachedOrMakeEmotePtr(std::move(emote), currentEmotes);
-    }
-
-    return {Success, std::move(emotes)};
 }
 
 CreateEmoteResult createChannelEmote(const QString &channelDisplayName,
@@ -176,6 +174,45 @@ bool updateChannelEmote(Emote &emote, const QString &channelDisplayName,
 namespace chatterino {
 
 using namespace bttv::detail;
+
+std::pair<Outcome, EmoteMap> bttv::detail::parseGlobalEmotes(
+    const QJsonArray &jsonEmotes, const EmoteMap &currentEmotes)
+{
+    auto emotes = EmoteMap();
+
+    for (auto jsonEmote : jsonEmotes)
+    {
+        const auto emoteObj = jsonEmote.toObject();
+        auto id = EmoteId{emoteObj.value("id").toString()};
+        auto name = EmoteName{emoteObj.value("code").toString()};
+        EmoteEffectFlags effects;
+        if (emoteObj.value("modifier").toBool())
+        {
+            effects = parseBttvModifierEffects(name.string);
+        }
+
+        auto emote = Emote({
+            .name = name,
+            .images =
+                ImageSet{
+                    Image::fromUrl(getEmoteLinkV3(id, "1x"), 1,
+                                   EMOTE_BASE_SIZE),
+                    Image::fromUrl(getEmoteLinkV3(id, "2x"), 0.5,
+                                   EMOTE_BASE_SIZE * 2),
+                    Image::fromUrl(getEmoteLinkV3(id, "3x"), 0.25,
+                                   EMOTE_BASE_SIZE * 4),
+                },
+            .tooltip = Tooltip{name.string + "<br>Global BetterTTV Emote"},
+            .homePage = Url{EMOTE_LINK_FORMAT.arg(id.string)},
+            .zeroWidth = ZERO_WIDTH_EMOTES.contains(name.string),
+            .effects = effects,
+        });
+
+        emotes[name] = cachedOrMakeEmotePtr(std::move(emote), currentEmotes);
+    }
+
+    return {Success, std::move(emotes)};
+}
 
 EmoteMap bttv::detail::parseChannelEmotes(const QJsonObject &jsonRoot,
                                           const QString &channelDisplayName)

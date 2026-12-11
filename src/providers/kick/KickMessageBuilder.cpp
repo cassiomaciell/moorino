@@ -108,7 +108,7 @@ void appendNonKickEmoteText(KickMessageBuilder &builder, QStringView text)
     {
         std::visit(variant::Overloaded{
                        [&](const EmotePtr &emote) {
-                           builder.emplace<EmoteElement>(
+                           builder.appendTargetEmote(
                                emote, MessageElementFlag::EmojiAll);
                        },
                        [&](QStringView text) {
@@ -161,9 +161,8 @@ bool tryAppendKickEmoteText(KickMessageBuilder &builder, QString &messageText,
     }
 
     auto emoteName = text.sliced(secondColon + 1, endBrace - secondColon - 1);
-    builder.emplace<EmoteElement>(KickEmotes::emoteForID(emoteID, emoteName),
-                                  MessageElementFlag::Emote,
-                                  builder.textColor());
+    builder.appendTargetEmote(KickEmotes::emoteForID(emoteID, emoteName),
+                              MessageElementFlag::Emote);
     messageText.append(emoteName);
 
     text = text.sliced(endBrace + 1);

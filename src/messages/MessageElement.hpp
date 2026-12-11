@@ -34,6 +34,8 @@ using ImagePtr = std::shared_ptr<Image>;
 
 struct Emote;
 using EmotePtr = std::shared_ptr<const Emote>;
+enum class EmoteEffectFlag : uint32_t;
+using EmoteEffectFlags = FlagsEnum<EmoteEffectFlag>;
 
 /** @exposeenum c2.MessageElementFlag [flags] */
 enum class MessageElementFlag : int64_t {
@@ -551,6 +553,7 @@ public:
     EmotePtr getEmote() const;
 
     EmoteElement *setGigantified(bool gigantified);
+    bool isGigantified() const;
 
     QJsonObject toJson() const override;
     std::string_view type() const override;
@@ -582,6 +585,7 @@ public:
     struct Emote {
         EmotePtr ptr;
         MessageElementFlags flags;
+        bool isPrefix = false;
     };
 
     LayeredEmoteElement(
@@ -589,6 +593,9 @@ public:
         const MessageColor &textElementColor = MessageColor::Text);
 
     void addEmoteLayer(const Emote &emote);
+    LayeredEmoteElement *setGigantified(bool gigantified);
+    bool isGigantified() const;
+    EmoteEffectFlags effects() const;
 
     void addToContainer(MessageLayoutContainer &container,
                         const MessageLayoutContext &ctx) override;
@@ -607,7 +614,7 @@ public:
 private:
     MessageLayoutElement *makeImageLayoutElement(
         const std::vector<ImagePtr> &image, const std::vector<QSizeF> &sizes,
-        QSizeF largestSize);
+        QSizeF largestSize, EmoteEffectFlags effects, float scale);
 
     QString getCopyString() const;
     void updateTooltips();
@@ -618,6 +625,7 @@ private:
 
     std::unique_ptr<TextElement> textElement_;
     MessageColor textElementColor_;
+    bool gigantified_ = false;
 };
 
 class BadgeElement : public MessageElement

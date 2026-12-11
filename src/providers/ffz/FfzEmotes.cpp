@@ -30,6 +30,13 @@ const QString CHANNEL_HAS_NO_EMOTES(
 // so we assume 18x18 (same as a Twitch badge)
 constexpr QSize BASE_BADGE_SIZE(18, 18);
 
+// FFZ API `modifier_flags` bitmask values
+constexpr int FFZ_MODIFIER_HIDDEN = 1 << 0;   // 1
+constexpr int FFZ_MODIFIER_FLIP_X = 1 << 1;   // 2
+constexpr int FFZ_MODIFIER_FLIP_Y = 1 << 2;   // 4
+constexpr int FFZ_MODIFIER_GROW_X = 1 << 3;   // 8
+constexpr int FFZ_MODIFIER_CURSED = 1 << 14;  // 16384
+
 Url getEmoteLink(const QJsonObject &urls, const QString &emoteScale)
 {
     auto emote = urls[emoteScale];
@@ -100,37 +107,34 @@ void parseEmoteSetInto(const QJsonObject &emoteSet, const QString &kind,
                     .arg(id.string)
                     .arg(name.string)};
 
-        map[name] = cachedOrMake(std::move(emote), id);
-    }
-}
-
-EmoteMap parseGlobalEmotes(const QJsonObject &jsonRoot)
-{
-    // Load default sets from the `default_sets` object
-    std::unordered_set<int> defaultSets{};
-    auto jsonDefaultSets = jsonRoot["default_sets"].toArray();
-    for (auto jsonDefaultSet : jsonDefaultSets)
-    {
-        defaultSets.insert(jsonDefaultSet.toInt());
-    }
-
-    auto emotes = EmoteMap();
-
-    for (const auto emoteSetRef : jsonRoot["sets"].toObject())
-    {
-        const auto emoteSet = emoteSetRef.toObject();
-        auto emoteSetID = emoteSet["id"].toInt();
-        if (!defaultSets.contains(emoteSetID))
+        if (emoteJson["modifier"].toBool())
         {
-            qCDebug(LOG) << "Skipping global emote set" << emoteSetID
-                         << "as it's not part of the default sets";
-            continue;
+            const int modifierFlags = emoteJson["modifier_flags"].toInt();
+            if ((modifierFlags & FFZ_MODIFIER_FLIP_X) != 0)
+            {
+                emote.effects.set(EmoteEffectFlag::FlipX);
+            }
+            if ((modifierFlags & FFZ_MODIFIER_FLIP_Y) != 0)
+            {
+                emote.effects.set(EmoteEffectFlag::FlipY);
+            }
+            if ((modifierFlags & FFZ_MODIFIER_GROW_X) != 0)
+            {
+                emote.effects.set(EmoteEffectFlag::GrowX);
+            }
+            if ((modifierFlags & FFZ_MODIFIER_CURSED) != 0)
+            {
+                emote.effects.set(EmoteEffectFlag::Cursed);
+            }
+            if (!emote.effects.isEmpty() &&
+                (modifierFlags & FFZ_MODIFIER_HIDDEN) != 0)
+            {
+                emote.effects.set(EmoteEffectFlag::Hidden);
+            }
         }
 
-        parseEmoteSetInto(emoteSet, "Global", emotes);
+        map[name] = cachedOrMake(std::move(emote), id);
     }
-
-    return emotes;
 }
 
 std::optional<EmotePtr> parseAuthorityBadge(const QJsonObject &badgeUrls,
@@ -169,6 +173,35 @@ std::optional<EmotePtr> parseAuthorityBadge(const QJsonObject &badgeUrls,
 namespace chatterino {
 
 using namespace ffz::detail;
+
+EmoteMap ffz::detail::parseGlobalEmotes(const QJsonObject &jsonRoot)
+{
+    // Load default sets from the `default_sets` object
+    std::unordered_set<int> defaultSets{};
+    auto jsonDefaultSets = jsonRoot["default_sets"].toArray();
+    for (auto jsonDefaultSet : jsonDefaultSets)
+    {
+        defaultSets.insert(jsonDefaultSet.toInt());
+    }
+
+    auto emotes = EmoteMap();
+
+    for (const auto emoteSetRef : jsonRoot["sets"].toObject())
+    {
+        const auto emoteSet = emoteSetRef.toObject();
+        auto emoteSetID = emoteSet["id"].toInt();
+        if (!defaultSets.contains(emoteSetID))
+        {
+            qCDebug(LOG) << "Skipping global emote set" << emoteSetID
+                         << "as it's not part of the default sets";
+            continue;
+        }
+
+        parseEmoteSetInto(emoteSet, "Global", emotes);
+    }
+
+    return emotes;
+}
 
 EmoteMap ffz::detail::parseChannelEmotes(const QJsonObject &jsonRoot)
 {

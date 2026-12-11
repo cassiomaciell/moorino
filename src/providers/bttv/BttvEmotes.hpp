@@ -6,8 +6,10 @@
 
 #include "common/Aliases.hpp"
 #include "common/Atomic.hpp"
+#include "common/Outcome.hpp"
 
 #include <pajlada/signals/scoped-connection.hpp>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 
@@ -27,6 +29,9 @@ struct BttvLiveUpdateEmoteUpdateAddMessage;
 struct BttvLiveUpdateEmoteRemoveMessage;
 
 namespace bttv::detail {
+
+std::pair<Outcome, EmoteMap> parseGlobalEmotes(const QJsonArray &jsonEmotes,
+                                               const EmoteMap &currentEmotes);
 
 EmoteMap parseChannelEmotes(const QJsonObject &jsonRoot,
                             const QString &channelDisplayName);

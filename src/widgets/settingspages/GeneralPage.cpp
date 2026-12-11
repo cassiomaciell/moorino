@@ -649,6 +649,14 @@ void GeneralPage::initLayout(GeneralPageView &layout)
             "cvMask and 7TV's RainTime, will appear as normal emotes.")
         ->addTo(layout);
 
+    SettingWidget::checkbox("Enable emote effects", s.enableEmoteEffects)
+        ->setTooltip(
+            "When disabled, FFZ and BetterTTV emote effect modifiers such as "
+            "ffzX, ffzY, ffzW, ffzCursed, h!, v!, w!, z!, c!, l!, r!, p!, and "
+            "s! will appear as normal emotes.")
+        ->addKeywords({"ffz", "bttv", "effects", "modifiers"})
+        ->addTo(layout);
+
     SettingWidget::checkbox("Enable emote completion by typing :",
                             s.emoteCompletionWithColon)
         ->setTooltip(

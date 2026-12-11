@@ -5,6 +5,8 @@
 #include "messages/layouts/MessageLayoutElement.hpp"
 
 #include "Application.hpp"
+#include "common/Literals.hpp"
+#include "controllers/emotes/EmoteController.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
 #include "messages/layouts/MessageLayoutContext.hpp"
@@ -12,6 +14,7 @@
 #include "providers/seventv/paints/PaintDropShadow.hpp"
 #include "providers/seventv/SeventvPaints.hpp"
 #include "providers/twitch/TwitchEmotes.hpp"
+#include "singletons/helper/GifTimer.hpp"
 #include "singletons/Settings.hpp"
 #include "util/DebugCount.hpp"
 
@@ -22,16 +25,262 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QPixmapCache>
+#include <QStringBuilder>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
 
 namespace {
 
+using namespace chatterino::literals;
+
 const QChar RTL_EMBED(0x202B);
+
+constexpr unsigned long PARTY_DURATION_MS = 1500;
+constexpr int PARTY_STEPS = 30;
+constexpr unsigned long SHAKE_DURATION_MS = 500;
+constexpr unsigned long SHAKE_STEP_MS = 50;
+
+// Exact keyframes for `animation: bttv-emote-modifier-shake 500ms step-start infinite`
+constexpr std::array<QPointF, 10> SHAKE_OFFSETS = {{
+    {2.0, 0.0},    // 10%  (0..49ms)
+    {1.0, -2.0},   // 20%  (50..99ms)
+    {-2.0, 1.0},   // 30%  (100..149ms)
+    {0.0, -1.0},   // 40%  (150..199ms)
+    {2.0, 2.0},    // 50%  (200..249ms)
+    {-1.0, -1.0},  // 60%  (250..299ms)
+    {-2.0, 2.0},   // 70%  (300..349ms)
+    {2.0, 1.0},    // 80%  (350..399ms)
+    {-1.0, -2.0},  // 90%  (400..449ms)
+    {1.0, 0.0},    // 100% (450..499ms)
+}};
 
 void alignRectBottomCenter(QRectF &rect, const QRectF &reference)
 {
     QPointF newCenter(reference.center().x(),
                       reference.bottom() - (rect.height() / 2.0));
     rect.moveCenter(newCenter);
+}
+
+unsigned long getAnimationPositionMs()
+{
+    if (auto *emotes = chatterino::getApp()->getEmotes())
+    {
+        if (auto *timer = emotes->getGIFTimer())
+        {
+            return timer->position();
+        }
+    }
+    return 0;
+}
+
+QPixmap applyEmotePixelFilters(const QPixmap &source,
+                               chatterino::EmoteEffectFlags effects,
+                               int hueBucket)
+{
+    if (source.isNull())
+    {
+        return source;
+    }
+
+    const bool cursed = effects.has(chatterino::EmoteEffectFlag::Cursed);
+    const bool party = effects.has(chatterino::EmoteEffectFlag::Party);
+    const int filterMask = (cursed ? 1 : 0) | (party ? 2 : 0);
+    const int effectiveBucket = party ? hueBucket : 0;
+
+    const QString cacheKey = u"c2:effect:f:"_s % QString::number(filterMask) %
+                             u':' % QString::number(effectiveBucket) % u':' %
+                             QString::number(source.cacheKey());
+    QPixmap cached;
+    if (QPixmapCache::find(cacheKey, &cached))
+    {
+        return cached;
+    }
+
+    float h00 = 1.0F;
+    float h01 = 0.0F;
+    float h02 = 0.0F;
+    float h10 = 0.0F;
+    float h11 = 1.0F;
+    float h12 = 0.0F;
+    float h20 = 0.0F;
+    float h21 = 0.0F;
+    float h22 = 1.0F;
+    if (party)
+    {
+        const float hueRad = static_cast<float>(effectiveBucket) *
+                             (2.0F * std::numbers::pi_v<float> /
+                              static_cast<float>(PARTY_STEPS));
+        const float cosA = std::cos(hueRad);
+        const float sinA = std::sin(hueRad);
+        h00 = 0.213F + (0.787F * cosA) - (0.213F * sinA);
+        h01 = 0.715F - (0.715F * cosA) - (0.715F * sinA);
+        h02 = 0.072F - (0.072F * cosA) + (0.928F * sinA);
+        h10 = 0.213F - (0.213F * cosA) + (0.143F * sinA);
+        h11 = 0.715F + (0.285F * cosA) + (0.140F * sinA);
+        h12 = 0.072F - (0.072F * cosA) - (0.283F * sinA);
+        h20 = 0.213F - (0.213F * cosA) - (0.787F * sinA);
+        h21 = 0.715F - (0.715F * cosA) + (0.715F * sinA);
+        h22 = 0.072F + (0.928F * cosA) + (0.072F * sinA);
+    }
+
+    QImage img = source.toImage().convertToFormat(QImage::Format_ARGB32);
+    const int height = img.height();
+    const int width = img.width();
+    for (int y = 0; y < height; ++y)
+    {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        auto *scanline = reinterpret_cast<QRgb *>(img.scanLine(y));
+        for (int x = 0; x < width; ++x)
+        {
+            const QRgb pixel = scanline[x];
+            const int alpha = qAlpha(pixel);
+            if (alpha == 0)
+            {
+                continue;
+            }
+
+            float r = static_cast<float>(qRed(pixel));
+            float g = static_cast<float>(qGreen(pixel));
+            float b = static_cast<float>(qBlue(pixel));
+
+            if (cursed)
+            {
+                // CSS Filter Effects Level 1:
+                // grayscale(1)    -> L = 0.2126*R + 0.7152*G + 0.0722*B
+                // brightness(0.7) -> C2 = 0.7 * L
+                // contrast(2.5)   -> C3 = clamp(2.5 * (C2 - 0.5) + 0.5, 0, 1)
+                //                       = clamp(1.75 * L - 0.75, 0, 1)
+                const float lum = (0.2126F * r) + (0.7152F * g) + (0.0722F * b);
+                const float v =
+                    std::clamp((1.75F * lum) - 191.25F, 0.0F, 255.0F);
+                r = v;
+                g = v;
+                b = v;
+            }
+
+            if (party)
+            {
+                // CSS Filter Effects Level 1:
+                // sepia(0.5) -> hue-rotate(angle) -> saturate(2.5)
+                const float sr =
+                    std::clamp((0.6965F * r) + (0.3845F * g) + (0.0945F * b),
+                               0.0F, 255.0F);
+                const float sg =
+                    std::clamp((0.1745F * r) + (0.8430F * g) + (0.0840F * b),
+                               0.0F, 255.0F);
+                const float sb =
+                    std::clamp((0.1360F * r) + (0.2670F * g) + (0.5655F * b),
+                               0.0F, 255.0F);
+
+                const float hr = std::clamp(
+                    (h00 * sr) + (h01 * sg) + (h02 * sb), 0.0F, 255.0F);
+                const float hg = std::clamp(
+                    (h10 * sr) + (h11 * sg) + (h12 * sb), 0.0F, 255.0F);
+                const float hb = std::clamp(
+                    (h20 * sr) + (h21 * sg) + (h22 * sb), 0.0F, 255.0F);
+
+                r = std::clamp((2.1805F * hr) - (1.0725F * hg) - (0.1080F * hb),
+                               0.0F, 255.0F);
+                g = std::clamp(
+                    (-0.3195F * hr) + (1.4275F * hg) - (0.1080F * hb), 0.0F,
+                    255.0F);
+                b = std::clamp(
+                    (-0.3195F * hr) - (1.0725F * hg) + (2.3920F * hb), 0.0F,
+                    255.0F);
+            }
+
+            const int ri = static_cast<int>(r + 0.5F);
+            const int gi = static_cast<int>(g + 0.5F);
+            const int bi = static_cast<int>(b + 0.5F);
+            scanline[x] = qRgba(ri, gi, bi, alpha);
+        }
+    }
+
+    QPixmap result = QPixmap::fromImage(std::move(img));
+    result.setDevicePixelRatio(source.devicePixelRatio());
+    QPixmapCache::insert(cacheKey, result);
+    return result;
+}
+
+bool applyEmoteEffectPainterState(QPainter &painter, const QRectF &fullRect,
+                                  chatterino::EmoteEffectFlags effects,
+                                  float scale, unsigned long posMs)
+{
+    const bool flipX = effects.has(chatterino::EmoteEffectFlag::FlipX);
+    const bool flipY = effects.has(chatterino::EmoteEffectFlag::FlipY);
+    const bool growX = effects.has(chatterino::EmoteEffectFlag::GrowX);
+    const bool rotateLeft =
+        effects.has(chatterino::EmoteEffectFlag::RotateLeft);
+    const bool rotateRight =
+        effects.has(chatterino::EmoteEffectFlag::RotateRight);
+    const bool rotated = rotateLeft != rotateRight;
+    const bool shake = effects.has(chatterino::EmoteEffectFlag::Shake);
+
+    if (!flipX && !flipY && !growX && !rotated && !shake)
+    {
+        return false;
+    }
+
+    painter.save();
+    if (growX || rotated)
+    {
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    }
+    if (shake)
+    {
+        const auto step = (posMs % SHAKE_DURATION_MS) / SHAKE_STEP_MS;
+        const auto &offset = SHAKE_OFFSETS.at(step);
+        painter.translate(offset.x() * scale, offset.y() * scale);
+    }
+    if (rotated || flipX || flipY)
+    {
+        const auto center = fullRect.center();
+        painter.translate(center.x(), center.y());
+        if (rotated)
+        {
+            painter.rotate(rotateRight ? 90.0 : -90.0);
+        }
+        if (flipX || flipY)
+        {
+            painter.scale(flipX ? -1.0 : 1.0, flipY ? -1.0 : 1.0);
+        }
+        painter.translate(-center.x(), -center.y());
+    }
+    return true;
+}
+
+void drawLayeredPixmap(QPainter &painter, const QRectF &fullRect,
+                       const QSizeF &size, const QPixmap &pixmap,
+                       chatterino::EmoteEffectFlags effects, bool rotated,
+                       bool hasPixelFilter, int hueBucket)
+{
+    QRectF destRect(0, 0, size.width(), size.height());
+    if (rotated)
+    {
+        destRect.moveCenter(fullRect.center());
+    }
+    else
+    {
+        // Matching the web chat behavior, we center the emote within the overall
+        // binding box. E.g. small overlay emotes like cvMask will sit in the direct
+        // center of even wide emotes.
+        alignRectBottomCenter(destRect, fullRect);
+    }
+
+    if (hasPixelFilter)
+    {
+        painter.drawPixmap(destRect,
+                           applyEmotePixelFilters(pixmap, effects, hueBucket),
+                           QRectF());
+    }
+    else
+    {
+        painter.drawPixmap(destRect, pixmap, QRectF());
+    }
 }
 
 }  // namespace
@@ -68,6 +317,11 @@ void MessageLayoutElement::setPosition(QPointF point)
 bool MessageLayoutElement::hasTrailingSpace() const
 {
     return this->trailingSpace;
+}
+
+bool MessageLayoutElement::hasZeroLeadingSpace() const
+{
+    return false;
 }
 
 size_t MessageLayoutElement::getLine() const
@@ -251,13 +505,21 @@ qreal ImageLayoutElement::getXFromIndex(size_t index)
 
 LayeredImageLayoutElement::LayeredImageLayoutElement(
     MessageElement &creator, std::vector<ImagePtr> images,
-    std::vector<QSizeF> sizes, QSizeF largestSize)
+    std::vector<QSizeF> sizes, QSizeF largestSize, EmoteEffectFlags effects,
+    float scale)
     : MessageLayoutElement(creator, largestSize)
     , images_(std::move(images))
     , sizes_(std::move(sizes))
+    , effects_(effects)
+    , scale_(scale)
 {
     assert(this->images_.size() == this->sizes_.size());
     this->trailingSpace = creator.hasTrailingSpace();
+}
+
+bool LayeredImageLayoutElement::hasZeroLeadingSpace() const
+{
+    return this->effects_.has(EmoteEffectFlag::ZeroSpace);
 }
 
 void LayeredImageLayoutElement::addCopyTextToString(QString &str, uint32_t from,
@@ -284,7 +546,19 @@ size_t LayeredImageLayoutElement::getSelectionIndexCount() const
 void LayeredImageLayoutElement::paint(QPainter &painter,
                                       const MessageColors & /*messageColors*/)
 {
+    // Emotes with animated effects (Party, Shake) are rendered exclusively in
+    // paintAnimated() so they never leave a static copy baked into the message buffer.
+    if (this->effects_.hasAny(EmoteEffectFlag::Party, EmoteEffectFlag::Shake))
+    {
+        return;
+    }
+
     auto fullRect = QRectF(this->getRect());
+
+    const bool hasPixelFilter = this->effects_.has(EmoteEffectFlag::Cursed);
+    const bool rotated = this->effects_.has(EmoteEffectFlag::RotateLeft) !=
+                         this->effects_.has(EmoteEffectFlag::RotateRight);
+    bool painterSaved = false;
 
     for (size_t i = 0; i < this->images_.size(); ++i)
     {
@@ -300,20 +574,25 @@ void LayeredImageLayoutElement::paint(QPainter &painter,
             // As soon as we see an animated emote layer, we can stop rendering
             // the static emotes. The paintAnimated function will render any
             // static emotes layered on top of the first seen animated emote.
-            return;
+            break;
         }
 
         if (pixmap)
         {
-            // Matching the web chat behavior, we center the emote within the overall
-            // binding box. E.g. small overlay emotes like cvMask will sit in the direct
-            // center of even wide emotes.
-            auto &size = this->sizes_[i];
-            QRectF destRect(0, 0, size.width(), size.height());
-            alignRectBottomCenter(destRect, fullRect);
+            if (!painterSaved)
+            {
+                painterSaved = applyEmoteEffectPainterState(
+                    painter, fullRect, this->effects_, this->scale_, 0);
+            }
 
-            painter.drawPixmap(destRect, *pixmap, QRectF());
+            drawLayeredPixmap(painter, fullRect, this->sizes_[i], *pixmap,
+                              this->effects_, rotated, hasPixelFilter, 0);
         }
+    }
+
+    if (painterSaved)
+    {
+        painter.restore();
     }
 }
 
@@ -323,6 +602,21 @@ bool LayeredImageLayoutElement::paintAnimated(QPainter &painter, qreal yOffset)
     fullRect.moveTop(fullRect.y() + yOffset);
     bool animatedFlag = false;
 
+    const bool hasAnimatedEffect =
+        this->effects_.hasAny(EmoteEffectFlag::Party, EmoteEffectFlag::Shake);
+    const bool hasPixelFilter =
+        this->effects_.hasAny(EmoteEffectFlag::Cursed, EmoteEffectFlag::Party);
+    const bool rotated = this->effects_.has(EmoteEffectFlag::RotateLeft) !=
+                         this->effects_.has(EmoteEffectFlag::RotateRight);
+    const unsigned long posMs =
+        hasAnimatedEffect ? getAnimationPositionMs() : 0UL;
+    const int hueBucket =
+        this->effects_.has(EmoteEffectFlag::Party)
+            ? static_cast<int>(((posMs % PARTY_DURATION_MS) * PARTY_STEPS) /
+                               PARTY_DURATION_MS)
+            : 0;
+    bool painterSaved = false;
+
     for (size_t i = 0; i < this->images_.size(); ++i)
     {
         auto &img = this->images_[i];
@@ -331,24 +625,31 @@ bool LayeredImageLayoutElement::paintAnimated(QPainter &painter, qreal yOffset)
             continue;
         }
 
-        // If we have a static emote layered on top of an animated emote, we need
-        // to render the static emote again after animating anything below it.
-        if (img->animated() || animatedFlag)
+        // If we have a static emote layered on top of an animated emote, or an
+        // animated effect on the stack, render all layers here.
+        if (hasAnimatedEffect || img->animated() || animatedFlag)
         {
             if (auto pixmap = img->pixmapOrLoad())
             {
-                // Matching the web chat behavior, we center the emote within the overall
-                // binding box. E.g. small overlay emotes like cvMask will sit in the direct
-                // center of even wide emotes.
-                auto &size = this->sizes_[i];
-                QRectF destRect(0, 0, size.width(), size.height());
-                alignRectBottomCenter(destRect, fullRect);
+                if (!painterSaved)
+                {
+                    painterSaved = applyEmoteEffectPainterState(
+                        painter, fullRect, this->effects_, this->scale_, posMs);
+                }
 
-                painter.drawPixmap(destRect, *pixmap, QRectF());
+                drawLayeredPixmap(painter, fullRect, this->sizes_[i], *pixmap,
+                                  this->effects_, rotated, hasPixelFilter,
+                                  hueBucket);
                 animatedFlag = true;
             }
         }
     }
+
+    if (painterSaved)
+    {
+        painter.restore();
+    }
+
     return animatedFlag;
 }
 

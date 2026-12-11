@@ -613,11 +613,7 @@ void MessageLayoutContainer::addElement(MessageLayoutElement *element,
     bool isAddingMode = prevIndex == -2;
     bool isRTLAdjusting = this->isRTL() && !isAddingMode;
 
-    /// Returns `true` if a previously added `spaceWidth_` should be removed
-    /// before the to be added emote. The space was inserted by the
-    /// previous element but isn't desired as "removeSpacesBetweenEmotes" is
-    /// enabled and both elements are emotes.
-    auto shouldRemoveSpaceBetweenEmotes = [this, prevIndex,
+    auto hasPreviousTrailingSpaceOnLine = [this, prevIndex,
                                            isAddingMode]() -> bool {
         if (prevIndex == -1 || this->elements_.empty())
         {
@@ -640,11 +636,23 @@ void MessageLayoutContainer::addElement(MessageLayoutElement *element,
             return false;
         }
 
-        if (lastElement->getLine() != this->line_)
+        return lastElement->getLine() == this->line_;
+    };
+
+    /// Returns `true` if a previously added `spaceWidth_` should be removed
+    /// before the to be added emote. The space was inserted by the
+    /// previous element but isn't desired as "removeSpacesBetweenEmotes" is
+    /// enabled and both elements are emotes.
+    auto shouldRemoveSpaceBetweenEmotes =
+        [this, prevIndex, isAddingMode,
+         &hasPreviousTrailingSpaceOnLine]() -> bool {
+        if (!hasPreviousTrailingSpaceOnLine())
         {
-            // Last element was not on the same line as us
             return false;
         }
+
+        const auto &lastElement =
+            isAddingMode ? this->elements_.back() : this->elements_[prevIndex];
 
         // Returns true if the last element was an emote image
         return lastElement->getFlags().has(MessageElementFlag::EmoteImage);
@@ -703,11 +711,27 @@ void MessageLayoutContainer::addElement(MessageLayoutElement *element,
         yOffset -= (MARGIN.top() * this->scale_);
     }
 
-    if (getSettings()->removeSpacesBetweenEmotes &&
+    const bool removeSpaceForSetting =
+        getSettings()->removeSpacesBetweenEmotes &&
         element->getFlags().hasAny({MessageElementFlag::EmoteImage}) &&
-        shouldRemoveSpaceBetweenEmotes())
+        shouldRemoveSpaceBetweenEmotes();
+    const bool removeSpaceForZeroSpace = [&]() -> bool {
+        if (!element->hasZeroLeadingSpace() ||
+            !hasPreviousTrailingSpaceOnLine())
+        {
+            return false;
+        }
+
+        const auto &lastElement =
+            isAddingMode ? this->elements_.back() : this->elements_[prevIndex];
+        // Never eat the trailing space of header elements (e.g. `username: z! Pog`)
+        return lastElement->getFlags().hasNone(
+            {MessageElementFlag::Username, MessageElementFlag::Timestamp,
+             MessageElementFlag::Badges, MessageElementFlag::ChannelName});
+    }();
+    if (removeSpaceForSetting || removeSpaceForZeroSpace)
     {
-        // Move cursor one 'space width' to the left (right in case of RTL) to combine hug the previous emote
+        // Move cursor one 'space width' to the left (right in case of RTL) to hug the previous element
         if (isRTLAdjusting)
         {
             this->currentX_ += this->spaceWidth_;

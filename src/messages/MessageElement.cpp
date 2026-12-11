@@ -40,19 +40,33 @@ using namespace literals;
 
 namespace {
 
-// Computes the bounding box for the given vector of images
-QSizeF getBoundingBoxSize(const std::vector<ImagePtr> &images)
+QString formatLayeredCopyString(
+    const std::vector<LayeredEmoteElement::Emote> &emotes, bool clean)
 {
-    qreal width = 0;
-    qreal height = 0;
-    for (const auto &img : images)
+    QString result;
+    auto append = [&result, clean](const LayeredEmoteElement::Emote &emote) {
+        if (!result.isEmpty())
+        {
+            result += ' ';
+        }
+        const auto &copyStr = emote.ptr->getCopyString();
+        result += clean ? TwitchEmotes::cleanUpEmoteCode(copyStr) : copyStr;
+    };
+    for (const auto &emote : emotes)
     {
-        QSizeF s = img->size();
-        width = std::max(width, s.width());
-        height = std::max(height, s.height());
+        if (emote.isPrefix)
+        {
+            append(emote);
+        }
     }
-
-    return {width, height};
+    for (const auto &emote : emotes)
+    {
+        if (!emote.isPrefix)
+        {
+            append(emote);
+        }
+    }
+    return result;
 }
 
 EmotePtr getKickBadge()
@@ -293,6 +307,11 @@ EmoteElement *EmoteElement::setGigantified(bool gigantified)
     return this;
 }
 
+bool EmoteElement::isGigantified() const
+{
+    return this->gigantified_;
+}
+
 void EmoteElement::addToContainer(MessageLayoutContainer &container,
                                   const MessageLayoutContext &ctx)
 {
@@ -408,6 +427,27 @@ void LayeredEmoteElement::addEmoteLayer(const LayeredEmoteElement::Emote &emote)
     this->updateTooltips();
 }
 
+LayeredEmoteElement *LayeredEmoteElement::setGigantified(bool gigantified)
+{
+    this->gigantified_ = gigantified;
+    return this;
+}
+
+bool LayeredEmoteElement::isGigantified() const
+{
+    return this->gigantified_;
+}
+
+EmoteEffectFlags LayeredEmoteElement::effects() const
+{
+    EmoteEffectFlags effects;
+    for (size_t i = 1; i < this->emotes_.size(); ++i)
+    {
+        effects.set(this->emotes_[i].ptr->effects);
+    }
+    return effects;
+}
+
 void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
                                          const MessageLayoutContext &ctx)
 {
@@ -415,25 +455,58 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
     {
         if (ctx.flags.has(MessageElementFlag::EmoteImage))
         {
-            auto images = this->getLoadedImages(container.getImageScale());
+            const auto effects = this->effects();
+            const bool growX = effects.has(EmoteEffectFlag::GrowX);
+            const bool rotateLeft = effects.has(EmoteEffectFlag::RotateLeft);
+            const bool rotateRight = effects.has(EmoteEffectFlag::RotateRight);
+            const bool rotated = rotateLeft != rotateRight;
+            const auto gigantifiedScale =
+                this->gigantified_
+                    ? getSettings()->gigantifiedEmoteScale.getValue()
+                    : 1.F;
+            auto images =
+                this->getLoadedImages(container.getImageScale() *
+                                      gigantifiedScale * (growX ? 2.F : 1.F));
             if (images.empty())
             {
                 return;
             }
 
             auto emoteScale = getSettings()->emoteScale.getValue();
-            float overallScale = emoteScale * container.getScale();
+            float overallScale =
+                emoteScale * container.getScale() * gigantifiedScale;
+            const qreal widthMultiplier = growX ? 2.0 : 1.0;
+            const qreal maxRotatedPreWidth = 28.0 * overallScale;
 
-            auto largestSize = getBoundingBoxSize(images) * overallScale;
             std::vector<QSizeF> individualSizes;
-            individualSizes.reserve(this->emotes_.size());
+            individualSizes.reserve(images.size());
+            QSizeF largestSize(0.0, 0.0);
             for (const auto &img : images)
             {
-                individualSizes.push_back(img->size() * overallScale);
+                auto imgSize = img->size() * overallScale;
+                imgSize.rwidth() *= widthMultiplier;
+                if (rotated && imgSize.width() > maxRotatedPreWidth &&
+                    imgSize.width() > 0.0)
+                {
+                    const qreal ratio = maxRotatedPreWidth / imgSize.width();
+                    imgSize.setWidth(maxRotatedPreWidth);
+                    imgSize.setHeight(imgSize.height() * ratio);
+                }
+                largestSize.setWidth(
+                    std::max(largestSize.width(), imgSize.width()));
+                largestSize.setHeight(
+                    std::max(largestSize.height(), imgSize.height()));
+                individualSizes.push_back(imgSize);
+            }
+
+            if (rotated)
+            {
+                largestSize.transpose();
             }
 
             container.addElement(this->makeImageLayoutElement(
-                images, individualSizes, largestSize));
+                images, individualSizes, largestSize, effects,
+                container.getScale()));
         }
         else
         {
@@ -452,8 +525,13 @@ std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(float scale)
     std::vector<ImagePtr> res;
     res.reserve(this->emotes_.size());
 
-    for (const auto &emote : this->emotes_)
+    for (size_t i = 0; i < this->emotes_.size(); ++i)
     {
+        const auto &emote = this->emotes_[i];
+        if (i > 0 && emote.ptr->effects.has(EmoteEffectFlag::Hidden))
+        {
+            continue;
+        }
         auto image = emote.ptr->images.getImageOrLoaded(scale);
         if (image->isEmpty())
         {
@@ -466,9 +544,10 @@ std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(float scale)
 
 MessageLayoutElement *LayeredEmoteElement::makeImageLayoutElement(
     const std::vector<ImagePtr> &images, const std::vector<QSizeF> &sizes,
-    QSizeF largestSize)
+    QSizeF largestSize, EmoteEffectFlags effects, float scale)
 {
-    return new LayeredImageLayoutElement(*this, images, sizes, largestSize);
+    return new LayeredImageLayoutElement(*this, images, sizes, largestSize,
+                                         effects, scale);
 }
 
 void LayeredEmoteElement::updateTooltips()
@@ -499,31 +578,12 @@ const std::vector<QString> &LayeredEmoteElement::getEmoteTooltips() const
 
 QString LayeredEmoteElement::getCleanCopyString() const
 {
-    QString result;
-    for (size_t i = 0; i < this->emotes_.size(); ++i)
-    {
-        if (i != 0)
-        {
-            result += " ";
-        }
-        result += TwitchEmotes::cleanUpEmoteCode(
-            this->emotes_[i].ptr->getCopyString());
-    }
-    return result;
+    return formatLayeredCopyString(this->emotes_, true);
 }
 
 QString LayeredEmoteElement::getCopyString() const
 {
-    QString result;
-    for (size_t i = 0; i < this->emotes_.size(); ++i)
-    {
-        if (i != 0)
-        {
-            result += " ";
-        }
-        result += this->emotes_[i].ptr->getCopyString();
-    }
-    return result;
+    return formatLayeredCopyString(this->emotes_, false);
 }
 
 const std::vector<LayeredEmoteElement::Emote> &LayeredEmoteElement::getEmotes()
@@ -568,10 +628,15 @@ QJsonObject LayeredEmoteElement::toJson() const
     QJsonArray emotes;
     for (const auto &emote : this->emotes_)
     {
-        emotes.append({{
+        QJsonObject entry{
             {"flags"_L1, qmagicenum::enumFlagsName(emote.flags.value())},
             {"emote"_L1, emote.ptr->toJson()},
-        }});
+        };
+        if (emote.isPrefix)
+        {
+            entry["isPrefix"_L1] = true;
+        }
+        emotes.append(std::move(entry));
     }
     base["emotes"_L1] = emotes;
 
@@ -588,6 +653,10 @@ QJsonObject LayeredEmoteElement::toJson() const
     }
 
     base["textElementColor"_L1] = this->textElementColor_.toString();
+    if (this->gigantified_)
+    {
+        base["gigantified"_L1] = true;
+    }
 
     return base;
 }
@@ -602,6 +671,7 @@ std::unique_ptr<MessageElement> LayeredEmoteElement::clone() const
     std::vector<Emote> emotesCopy = this->emotes_;
     auto elem = std::make_unique<LayeredEmoteElement>(
         std::move(emotesCopy), this->getFlags(), this->textElementColor_);
+    elem->gigantified_ = this->gigantified_;
     elem->cloneFrom(*this);
     return elem;
 }

@@ -1275,6 +1275,7 @@ Message &MessageBuilder::message()
 
 MessagePtrMut MessageBuilder::release()
 {
+    this->flushPendingPrefixEffects();
     std::shared_ptr<Message> ptr;
     this->message_.swap(ptr);
     return ptr;
@@ -1287,6 +1288,7 @@ std::weak_ptr<const Message> MessageBuilder::weakOf()
 
 void MessageBuilder::append(std::unique_ptr<MessageElement> element)
 {
+    this->flushPendingPrefixEffects();
     this->message().elements.push_back(std::move(element));
 }
 
@@ -1353,6 +1355,7 @@ MessageElement *MessageBuilder::appendOrEmplaceText(
     const QString &text, MessageColor color, MessageElementFlags messageFlags,
     FontStyle style)
 {
+    this->flushPendingPrefixEffects();
     auto fallback = [&] {
         return this->emplace<TextElement>(text, messageFlags, color, style);
     };
@@ -2193,16 +2196,14 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
 
 void MessageBuilder::addEmoji(const EmotePtr &emote)
 {
-    this->emplace<EmoteElement>(emote, MessageElementFlag::EmojiAll);
+    this->appendTargetEmote(emote, MessageElementFlag::EmojiAll);
 }
 
 void MessageBuilder::addTwitchEmote(const EmotePtr &emote, bool trailingSpace,
                                     bool gigantified)
 {
-    this->emplace<EmoteElement>(emote, MessageElementFlag::Emote,
-                                this->textColor_)
-        ->setGigantified(gigantified)
-        ->setTrailingSpace(trailingSpace);
+    this->appendTargetEmote(emote, MessageElementFlag::Emote, trailingSpace,
+                            gigantified);
 }
 
 void MessageBuilder::addTextOrEmote(TextState &state, QString string,
@@ -3039,44 +3040,110 @@ Outcome MessageBuilder::tryAppendEmote(TwitchChannel *twitchChannel,
     return Success;
 }
 
-void MessageBuilder::appendEmote(const EmotePtr &emote)
+void MessageBuilder::flushPendingPrefixEffects()
 {
-    if (emote->zeroWidth && getSettings()->enableZeroWidthEmotes &&
-        !this->isEmpty())
+    if (this->pendingPrefixEffects_.empty())
     {
-        // Attempt to merge current zero-width emote into any previous emotes
-        auto *asEmote = dynamic_cast<EmoteElement *>(&this->back());
-        if (asEmote)
-        {
-            // Make sure to access asEmote before taking ownership when releasing
-            auto baseEmote = asEmote->getEmote();
-            // Need to remove EmoteElement and replace with LayeredEmoteElement
-            auto baseEmoteElement = this->releaseBack();
-
-            std::vector<LayeredEmoteElement::Emote> layers = {
-                {baseEmote, baseEmoteElement->getFlags()},
-                {emote, MessageElementFlag::Emote},
-            };
-            this->emplace<LayeredEmoteElement>(
-                std::move(layers),
-                baseEmoteElement->getFlags() | MessageElementFlag::Emote,
-                this->textColor_);
-            return;
-        }
-
-        auto *asLayered = dynamic_cast<LayeredEmoteElement *>(&this->back());
-        if (asLayered)
-        {
-            asLayered->addEmoteLayer({emote, MessageElementFlag::Emote});
-            asLayered->addFlags(MessageElementFlag::Emote);
-            return;
-        }
-
-        // No emote to merge with, just show as regular emote
+        return;
     }
 
-    this->emplace<EmoteElement>(emote, MessageElementFlag::Emote,
-                                this->textColor_);
+    auto pending = std::move(this->pendingPrefixEffects_);
+    this->pendingPrefixEffects_.clear();
+
+    for (const auto &prefixEmote : pending)
+    {
+        this->emplace<EmoteElement>(prefixEmote, MessageElementFlag::Emote,
+                                    this->textColor_);
+    }
+}
+
+void MessageBuilder::appendTargetEmote(const EmotePtr &emote,
+                                       MessageElementFlags flags,
+                                       bool trailingSpace, bool gigantified)
+{
+    if (!this->pendingPrefixEffects_.empty())
+    {
+        auto pending = std::move(this->pendingPrefixEffects_);
+        this->pendingPrefixEffects_.clear();
+
+        std::vector<LayeredEmoteElement::Emote> layers;
+        layers.reserve(1 + pending.size());
+        layers.push_back({emote, flags, false});
+        for (const auto &prefixEmote : pending)
+        {
+            layers.push_back({prefixEmote, MessageElementFlag::Emote, true});
+        }
+
+        this->emplace<LayeredEmoteElement>(std::move(layers),
+                                           flags | MessageElementFlag::Emote,
+                                           this->textColor_)
+            ->setGigantified(gigantified)
+            ->setTrailingSpace(trailingSpace);
+        return;
+    }
+
+    this->emplace<EmoteElement>(emote, flags, this->textColor_)
+        ->setGigantified(gigantified)
+        ->setTrailingSpace(trailingSpace);
+}
+
+void MessageBuilder::appendEmote(const EmotePtr &emote)
+{
+    const bool enableEffects = getSettings()->enableEmoteEffects;
+    if (enableEffects && emote->effects.has(EmoteEffectFlag::Prefix))
+    {
+        this->pendingPrefixEffects_.push_back(emote);
+        return;
+    }
+
+    const bool isZeroWidth =
+        emote->zeroWidth && getSettings()->enableZeroWidthEmotes;
+    const bool isSuffixEffect = enableEffects && !emote->effects.isEmpty() &&
+                                !emote->effects.has(EmoteEffectFlag::Prefix);
+
+    if (isZeroWidth || isSuffixEffect)
+    {
+        this->flushPendingPrefixEffects();
+
+        if (!this->isEmpty())
+        {
+            // Attempt to merge current zero-width or suffix effect emote into any previous emotes
+            auto *asEmote = dynamic_cast<EmoteElement *>(&this->back());
+            if (asEmote)
+            {
+                // Make sure to access asEmote before taking ownership when releasing
+                auto baseEmote = asEmote->getEmote();
+                const bool gigantified = asEmote->isGigantified();
+                // Need to remove EmoteElement and replace with LayeredEmoteElement
+                auto baseEmoteElement = this->releaseBack();
+
+                std::vector<LayeredEmoteElement::Emote> layers = {
+                    {baseEmote, baseEmoteElement->getFlags()},
+                    {emote, MessageElementFlag::Emote},
+                };
+                this->emplace<LayeredEmoteElement>(
+                        std::move(layers),
+                        baseEmoteElement->getFlags() |
+                            MessageElementFlag::Emote,
+                        this->textColor_)
+                    ->setGigantified(gigantified);
+                return;
+            }
+
+            auto *asLayered =
+                dynamic_cast<LayeredEmoteElement *>(&this->back());
+            if (asLayered)
+            {
+                asLayered->addEmoteLayer({emote, MessageElementFlag::Emote});
+                asLayered->addFlags(MessageElementFlag::Emote);
+                return;
+            }
+
+            // No emote to merge with, just show as regular emote
+        }
+    }
+
+    this->appendTargetEmote(emote, MessageElementFlag::Emote);
 }
 
 void MessageBuilder::addWordsFromAstNodes(

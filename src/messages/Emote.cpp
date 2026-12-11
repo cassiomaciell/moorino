@@ -5,6 +5,7 @@
 #include "messages/Emote.hpp"
 
 #include "common/Literals.hpp"
+#include "util/QMagicEnum.hpp"
 
 #include <QJsonObject>
 
@@ -16,8 +17,8 @@ using namespace literals;
 
 bool operator==(const Emote &a, const Emote &b)
 {
-    return std::tie(a.homePage, a.name, a.tooltip, a.images) ==
-           std::tie(b.homePage, b.name, b.tooltip, b.images);
+    return std::tie(a.homePage, a.name, a.tooltip, a.images, a.effects) ==
+           std::tie(b.homePage, b.name, b.tooltip, b.images, b.effects);
 }
 
 QJsonObject Emote::toJson() const
@@ -34,6 +35,10 @@ QJsonObject Emote::toJson() const
     if (this->zeroWidth)
     {
         obj["zeroWidth"_L1] = this->zeroWidth;
+    }
+    if (!this->effects.isEmpty())
+    {
+        obj["effects"_L1] = qmagicenum::enumFlagsName(this->effects.value());
     }
     if (!this->id.string.isEmpty())
     {
