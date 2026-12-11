@@ -1579,6 +1579,11 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                      "them with their Twitch color.")
         ->addTo(layout);
 
+    SettingWidget::checkbox("Normalize text colors", s.normalizeColors)
+        ->setTooltip("Adjust message and username text color brightness to "
+                     "improve readability against the current theme.")
+        ->addTo(layout);
+
     SettingWidget::checkbox("Try to find usernames without @ prefix",
                             s.findAllUsernames)
         ->setTooltip("Find mentions of users in chat without the @ prefix.")
