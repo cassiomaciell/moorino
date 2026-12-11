@@ -5,8 +5,9 @@ import re
 import argparse
 
 
+GITHUB_REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "cassiomaciell/moorino")
 ROOT_DOWNLOAD_URL = (
-    "https://github.com/SevenTV/chatterino7/releases/download/nightly-build"
+    f"https://github.com/{GITHUB_REPOSITORY}/releases/download/nightly-build"
 )
 WIN_X64_INSTALLERS = ["Chatterino7TV.Nightly.Installer.exe"]
 WIN_ARM64_INSTALLERS = ["Experimental-ARM64-Chatterino7TV.Nightly.Installer.exe"]
@@ -108,15 +109,13 @@ def get_unreleased_commits():
     return unreleased
 
 
-def get_current_stable():
-    p = subprocess.run(
-        ["git", "describe", "--tags", "--abbrev=0", "--match", "v2.*.[0-9]"],
-        cwd=os.path.dirname(os.path.realpath(__file__)),
-        text=True,
-        check=True,
-        capture_output=True,
-    )
-    return p.stdout.strip()
+def get_current_stable() -> str | None:
+    try:
+        return run_git_command(
+            ["describe", "--tags", "--abbrev=0", "--match", "v2.*.[0-9]"]
+        )
+    except subprocess.CalledProcessError:
+        return None
 
 
 unreleased_lines = get_unreleased_commits()
@@ -127,12 +126,16 @@ parser.add_argument("--include-installer", action="store_true")
 args = parser.parse_args()
 
 
+stable_tag = get_current_stable()
 print("> [!WARNING]")
-print(
-    "> This is an experimental version that may break. "
-    "If you're looking for the latest stable release, see "
-    f"https://github.com/SevenTV/chatterino7/releases/tag/{get_current_stable()}.\n"
-)
+if stable_tag:
+    print(
+        "> This is an experimental version that may break. "
+        "If you're looking for the latest stable release, see "
+        f"https://github.com/{GITHUB_REPOSITORY}/releases/tag/{stable_tag}.\n"
+    )
+else:
+    print("> This is an experimental version that may break.\n")
 
 print("### Downloads\n")
 
